@@ -31,7 +31,6 @@ jobs:
       - name: 5. Verify and Unzip
         run: |
           set -e
-          echo "===== 开始寻找压缩包 ====="
           ZIP_PATH=$(find . -name "qmusic-android5-downgrade.zip" -type f | head -n 1)
           if [ -z "$ZIP_PATH" ]; then
             echo "❌ 错误：找不到压缩包！"
@@ -40,18 +39,12 @@ jobs:
           echo "✅ 找到压缩包: $ZIP_PATH"
           mkdir -p app-source
           unzip -o "$ZIP_PATH" -d app-source
-          echo "===== 解压完成 ====="
 
-      - name: 6. Install Dependencies & Build Full APK
+      - name: 6. Install Dependencies & Build All APKs
         run: |
           set -e
           APP_DIR=$(find app-source -name "package.json" -maxdepth 4 -exec dirname {} \; | head -n 1)
-          if [ -z "$APP_DIR" ]; then
-            echo "❌ 错误：找不到 package.json"
-            exit 1
-          fi
           cd "$APP_DIR"
-          echo "✅ 当前项目目录: $(pwd)"
           
           echo "⏳ 1. 安装依赖..."
           npm ci --legacy-peer-deps
@@ -60,7 +53,6 @@ jobs:
           mkdir -p android/app/src/main/assets
           ENTRY_FILE="index.js"
           if [ -f "index.tsx" ]; then ENTRY_FILE="index.tsx"; fi
-          echo "使用入口文件: $ENTRY_FILE"
           
           npx react-native bundle \
             --platform android \
@@ -69,26 +61,30 @@ jobs:
             --bundle-output android/app/src/main/assets/index.android.bundle \
             --assets-dest android/app/src/main/res
             
-          echo "⚙️ 3. 修复 Gradle 配置 (安全内存 4GB，防崩溃)..."
-          if [ -f "android/gradle.properties" ]; then
-            # 移除可能导致问题的旧配置
-            sed -i '/org.gradle.configureondemand=true/d' android/gradle.properties
-            sed -i '/org.gradle.jvmargs/d' android/gradle.properties
-            # 写入安全的 4GB 内存和并行编译
-            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=512m" >> android/gradle.properties
-            echo "org.gradle.parallel=true" >> android/gradle.properties
-          fi
-          
-          echo "🚀 4. 开始全量打包 (所有架构，关闭 daemon 防内存泄漏)..."
+          echo "⚙️ 3. 设置安全的 Gradle 内存参数..."
           cd android
+          # 使用 4GB 堆内存，既安全又能满足编译需求
+          export GRADLE_OPTS="-Xmx4g -Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+          
           chmod +x gradlew
-          # 注意这里加了 --no-daemon 和全量命令
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          
+          echo "🚀 4. 开始逐个编译所有架构 (防止内存溢出)..."
+          # 定义要编译的架构列表
+          ARCHS=("armeabi-v7a" "arm64-v8a" "x86" "x86_64")
+          
+          for ARCH in "${ARCHS[@]}"; do
+            echo "正在编译架构: $ARCH"
+            # 使用 --no-daemon 确保编译完立即释放内存，--max-workers=1 限制并行任务数
+            ./gradlew assembleRelease \
+              -PreactNativeArchitectures=$ARCH \
+              --no-daemon \
+              --max-workers=1 \
+              --stacktrace
+          done
 
       - name: 7. Upload All APKs
         uses: actions/upload-artifact@v4
         with:
           name: qmusic-android-all-architectures
-          # 抓取 release 目录下所有的 APK 文件
           path: "**/build/outputs/apk/release/*.apk"
           if-no-files-found: error
