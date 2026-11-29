@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK (All Architectures)
 
 on:
   push:
@@ -9,61 +9,83 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Source
+      - name: 1. Checkout Source
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Set up Node.js
+      - name: 2. Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '18'
 
-      - name: Set up JDK 17
+      - name: 3. Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
+      - name: 4. Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Verify and Unzip
+      - name: 5. Verify and Unzip
         run: |
-          echo "===== 当前工作目录 ====="
-          pwd && ls -la
+          set -e
+          echo "===== 开始寻找压缩包 ====="
           ZIP_PATH=$(find . -name "qmusic-android5-downgrade.zip" -type f | head -n 1)
           if [ -z "$ZIP_PATH" ]; then
-            echo "❌ 错误：仓库中找不到 qmusic-android5-downgrade.zip"
+            echo "❌ 错误：找不到压缩包！"
             exit 1
           fi
           echo "✅ 找到压缩包: $ZIP_PATH"
-          unzip -t "$ZIP_PATH"
           mkdir -p app-source
           unzip -o "$ZIP_PATH" -d app-source
-          ls -la app-source
+          echo "===== 解压完成 ====="
 
-      - name: Install Dependencies & Build APK
+      - name: 6. Install Dependencies & Build Full APK
         run: |
-          APP_DIR=$(find app-source -name "package.json" -maxdepth 3 -exec dirname {} \; | head -n 1)
+          set -e
+          APP_DIR=$(find app-source -name "package.json" -maxdepth 4 -exec dirname {} \; | head -n 1)
           if [ -z "$APP_DIR" ]; then
-            echo "❌ 错误：未找到 package.json"
+            echo "❌ 错误：找不到 package.json"
             exit 1
           fi
           cd "$APP_DIR"
+          echo "✅ 当前项目目录: $(pwd)"
           
-          echo "⏳ 安装依赖 (使用 --legacy-peer-deps 避免冲突)..."
+          echo "⏳ 1. 安装依赖..."
           npm ci --legacy-peer-deps
           
-          echo "🚀 开始打包..."
-          chmod +x android/gradlew || true
+          echo "📦 2. 强制预生成 JS Bundle (防红屏)..."
+          mkdir -p android/app/src/main/assets
+          ENTRY_FILE="index.js"
+          if [ -f "index.tsx" ]; then ENTRY_FILE="index.tsx"; fi
+          echo "使用入口文件: $ENTRY_FILE"
+          
+          npx react-native bundle \
+            --platform android \
+            --dev false \
+            --entry-file $ENTRY_FILE \
+            --bundle-output android/app/src/main/assets/index.android.bundle \
+            --assets-dest android/app/src/main/res
+            
+          echo "⚙️ 3. 调整 Gradle 配置 (6GB 内存防崩溃)..."
+          if [ -f "android/gradle.properties" ]; then
+            sed -i '/org.gradle.configureondemand=true/d' android/gradle.properties
+            # 全量打包极为吃内存，直接给 6G
+            echo "org.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> android/gradle.properties
+          fi
+          
+          echo "🚀 4. 开始全量打包 (所有架构)..."
           cd android
-          ./gradlew assembleRelease --stacktrace || ./gradlew assembleDebug --stacktrace
-          cd ..
+          chmod +x gradlew
+          # 注意：这里去掉了所有架构限制，默认打出所有架构的 release 包
+          ./gradlew assembleRelease --stacktrace
 
-      - name: Upload APK Artifact
+      - name: 7. Upload All APKs
         uses: actions/upload-artifact@v4
         with:
-          name: qmusic-android-apk
-          path: "**/build/outputs/apk/**/*.apk"
+          name: qmusic-android-all-architectures
+          # 抓取 release 目录下所有的 APK 文件
+          path: "**/build/outputs/apk/release/*.apk"
           if-no-files-found: error
