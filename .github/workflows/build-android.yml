@@ -1,4 +1,4 @@
-name: Build Android APK (Verbose & Robust)
+name: Build Android APK (v7 & v8)
 
 on:
   push:
@@ -8,6 +8,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # 在 Job 级别设置环境变量，这是官方推荐且安全的方式
+    env:
+      NODE_OPTIONS: "--max-old-space-size=4096 --openssl-legacy-provider"
+    
     steps:
       - name: 1. Checkout Source
         uses: actions/checkout@v4
@@ -18,9 +22,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '18'
-          
-      - name: Set up Node.js Memory Limit
-        run: echo "NODE_OPTIONS=--max-old-space-size=4096 --openssl-legacy-provider" >> $GITHUB_ENV
 
       - name: 3. Set up JDK 17
         uses: actions/setup-java@v4
@@ -46,7 +47,7 @@ jobs:
           mkdir -p app-source
           unzip -o "$ZIP_PATH" -d app-source
 
-      - name: 6. Install Dependencies & Build APK with Detailed Logs
+      - name: 6. Install Dependencies & Build APK
         run: |
           set -e
           APP_DIR=$(find app-source -name "package.json" -maxdepth 4 -exec dirname {} \; | head -n 1)
@@ -61,7 +62,6 @@ jobs:
           mkdir -p android/app/src/main/assets
           ENTRY_FILE="index.js"
           if [ -f "index.tsx" ]; then ENTRY_FILE="index.tsx"; fi
-          echo "使用入口文件: $ENTRY_FILE"
           
           npx react-native bundle \
             --platform android \
@@ -70,27 +70,28 @@ jobs:
             --bundle-output android/app/src/main/assets/index.android.bundle \
             --assets-dest android/app/src/main/res
             
-          echo "⚙️ 3. 调整 Gradle 内存参数与构建配置..."
+          echo "⚙️ 3. 调整 Gradle 配置 (防内存溢出)..."
           if [ -f "android/gradle.properties" ]; then
+            # 移除可能导致问题的旧配置
             sed -i '/org.gradle.configureondemand=true/d' android/gradle.properties
             sed -i '/org.gradle.jvmargs/d' android/gradle.properties
-            # 给 Gradle 分配 4GB 内存，防止堆内存不足
-            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> android/gradle.properties
+            # 为 Gradle 进程分配 4GB 内存
+            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> android/gradle.properties
           fi
           
-          echo "🚀 4. 开始打包 (输出详细日志，指定双架构)..."
+          echo "🚀 4. 开始打包 (v7a + v8a)..."
           cd android
           chmod +x gradlew
-          # 关键：--info 输出详细过程，--stacktrace 在出错时直接打印相关堆栈
+          # 核心：同时指定 v7a 和 v8a，并关闭 Daemon 防止状态异常
           ./gradlew assembleRelease \
             -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
             --no-daemon \
-            --info \
             --stacktrace
 
-      - name: 7. Upload Logs on Failure
-        if: failure()
+      - name: 7. Upload APKs
+        if: always() # 即使构建失败也上传产物，便于排查
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
-          path: "**/build/reports/**"
+          name: qmusic-android-v7-v8-apks
+          path: "**/build/outputs/apk/release/*.apk"
+          if-no-files-found: warn
