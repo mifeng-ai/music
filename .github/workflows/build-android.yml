@@ -1,4 +1,4 @@
-name: Build Android APK (v7 & v8)
+name: Build Android APK (Verbose & Robust)
 
 on:
   push:
@@ -28,8 +28,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 4. Setup Android SDK
+      - name: 4. Setup Android SDK & CMake
         uses: android-actions/setup-android@v4
+
+      - name: Install CMake 3.22.1
+        run: sdkmanager "cmake;3.22.1"
 
       - name: 5. Verify and Unzip
         run: |
@@ -43,7 +46,7 @@ jobs:
           mkdir -p app-source
           unzip -o "$ZIP_PATH" -d app-source
 
-      - name: 6. Install Dependencies & Build APK
+      - name: 6. Install Dependencies & Build APK with Detailed Logs
         run: |
           set -e
           APP_DIR=$(find app-source -name "package.json" -maxdepth 4 -exec dirname {} \; | head -n 1)
@@ -58,6 +61,7 @@ jobs:
           mkdir -p android/app/src/main/assets
           ENTRY_FILE="index.js"
           if [ -f "index.tsx" ]; then ENTRY_FILE="index.tsx"; fi
+          echo "使用入口文件: $ENTRY_FILE"
           
           npx react-native bundle \
             --platform android \
@@ -66,26 +70,27 @@ jobs:
             --bundle-output android/app/src/main/assets/index.android.bundle \
             --assets-dest android/app/src/main/res
             
-          echo "⚙️ 3. 调整 Gradle 内存参数 (4GB 安全线)..."
+          echo "⚙️ 3. 调整 Gradle 内存参数与构建配置..."
           if [ -f "android/gradle.properties" ]; then
             sed -i '/org.gradle.configureondemand=true/d' android/gradle.properties
             sed -i '/org.gradle.jvmargs/d' android/gradle.properties
-            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> android/gradle.properties
+            # 给 Gradle 分配 4GB 内存，防止堆内存不足
+            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> android/gradle.properties
           fi
           
-          echo "🚀 4. 开始打包 (仅限 v7a 和 v8a 架构)..."
+          echo "🚀 4. 开始打包 (输出详细日志，指定双架构)..."
           cd android
           chmod +x gradlew
-          # 核心：只指定 armeabi-v7a 和 arm64-v8a，一次性编译完成
+          # 关键：--info 输出详细过程，--stacktrace 在出错时直接打印相关堆栈
           ./gradlew assembleRelease \
             -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
             --no-daemon \
+            --info \
             --stacktrace
 
-      - name: 7. Upload APKs
-        if: always()
+      - name: 7. Upload Logs on Failure
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: qmusic-android-v7-v8-apks
-          path: "**/build/outputs/apk/release/*.apk"
-          if-no-files-found: warn
+          name: build-logs
+          path: "**/build/reports/**"
