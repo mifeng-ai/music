@@ -3,7 +3,7 @@ name: Build Android APK from ZIP
 on:
   push:
     branches: [ "main" ]
-  workflow_dispatch: # 允许你在网页端手动点击触发
+  workflow_dispatch:
 
 jobs:
   build:
@@ -11,57 +11,27 @@ jobs:
     steps:
       - name: Checkout Source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 👈 关键：拉取完整历史记录，确保能找到压缩包
 
-      # 1. 准备变量与解压
-      - name: Prepare vars and Unzip
-        id: prep
+      - name: Verify and Unzip
         run: |
-          ZIP_NAME="music/qmusic-android5-downgrade.zip"
-          echo "==> unzip source : ${ZIP_NAME}"
-          # 创建专属工作目录，防止解压出一堆散乱文件
+          echo "===== 当前工作目录 ====="
+          pwd && ls -la
+          
+          # 自动搜索任意深度的压缩包
+          ZIP_PATH=$(find . -name "qmusic-android5-downgrade.zip" -type f | head -n 1)
+          
+          if [ -z "$ZIP_PATH" ]; then
+            echo "❌ 错误：仓库中找不到 qmusic-android5-downgrade.zip"
+            echo "当前目录结构如下："
+            ls -R . | head -50
+            exit 1
+          fi
+          
+          echo "✅ 找到压缩包: $ZIP_PATH"
+          unzip -t "$ZIP_PATH"   # 测试完整性
+          
           mkdir -p app-source
-          # 解压到 app-source 目录
-          unzip -o "$ZIP_NAME" -d app-source
+          unzip -o "$ZIP_PATH" -d app-source
           ls -la app-source
-
-      # 2. 配置 Node.js 环境 (React Native 0.73 建议使用 Node 18 或 20)
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18'
-
-      # 3. 配置 Java 环境 (React Native 0.73 需要 JDK 17)
-      - name: Set up JDK 17
-        uses: actions/setup-java@v3
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      # 4. 配置 Android SDK 环境
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      # 5. 智能定位项目目录并执行打包
-      - name: Install Dependencies & Build APK
-        run: |
-          # 寻找解压后 package.json 所在的目录（应对解压后多出一层同名文件夹的情况）
-          APP_DIR=$(find app-source -name "package.json" -maxdepth 3 -exec dirname {} \; | head -n 1)
-          echo "✅ 找到项目目录: $APP_DIR"
-          cd "$APP_DIR"
-          
-          # 安装依赖 (使用 legacy-peer-deps 防止 RN 依赖冲突)
-          echo "⏳ 正在安装依赖..."
-          npm ci --legacy-peer-deps
-          
-          # 执行你定义的打包脚本
-          echo "🚀 开始打包 APK..."
-          npm run pack:android:standalone
-
-      # 6. 自动收集并上传 APK 产物
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: qmusic-android-standalone
-          # 自动在整个工作区寻找 .apk 文件
-          path: "**/*.apk"
-          if-no-files-found: error # 如果没找到 APK，直接报错提示
