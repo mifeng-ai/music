@@ -12,7 +12,7 @@ jobs:
       - name: Checkout Source
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # 👈 关键：拉取完整历史记录，确保能找到压缩包
+          fetch-depth: 0  # 关键：拉取完整历史记录，确保能找到压缩包
 
       - name: Verify and Unzip
         run: |
@@ -24,8 +24,6 @@ jobs:
           
           if [ -z "$ZIP_PATH" ]; then
             echo "❌ 错误：仓库中找不到 qmusic-android5-downgrade.zip"
-            echo "当前目录结构如下："
-            ls -R . | head -50
             exit 1
           fi
           
@@ -35,3 +33,40 @@ jobs:
           mkdir -p app-source
           unzip -o "$ZIP_PATH" -d app-source
           ls -la app-source
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v3
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Dependencies & Build APK
+        run: |
+          APP_DIR=$(find app-source -name "package.json" -maxdepth 3 -exec dirname {} \; | head -n 1)
+          if [ -z "$APP_DIR" ]; then
+            echo "❌ 错误：在 app-source 中未找到 package.json"
+            exit 1
+          fi
+          echo "✅ 找到项目目录: $APP_DIR"
+          cd "$APP_DIR"
+          
+          echo "⏳ 正在安装依赖..."
+          npm ci --legacy-peer-deps
+          
+          echo "🚀 开始打包 APK..."
+          npm run pack:android:standalone
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qmusic-android-standalone
+          path: "**/*.apk"
+          if-no-files-found: error
