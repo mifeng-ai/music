@@ -1,97 +1,80 @@
-name: Build Android APK (v7 & v8)
+name: Build Q-Music APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "master" ]
   workflow_dispatch:
+
+# 全局锁死 Node 内存与兼容参数，防止 OOM 和 OpenSSL 报错
+env:
+  NODE_OPTIONS: "--max-old-space-size=4096 --openssl-legacy-provider"
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    # 在 Job 级别设置环境变量，这是官方推荐且安全的方式
-    env:
-      NODE_OPTIONS: "--max-old-space-size=4096 --openssl-legacy-provider"
-    
+
     steps:
-      - name: 1. Checkout Source
+      - name: 1. 检出仓库代码
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: 2. Set up Node.js
+      - name: 2. 解压你上传的源码包
+        run: |
+          set -e
+          # 自动递归寻找你仓库里的 zip 包
+          ZIP_PATH=$(find . -name "*android5-downgrade*.zip" -type f | head -n 1)
+          if [ -z "$ZIP_PATH" ]; then
+            echo "❌ 错误：未在仓库中找到源码压缩包！"
+            exit 1
+          fi
+          echo "✅ 找到压缩包: $ZIP_PATH"
+          
+          mkdir -p project-source
+          unzip -q -o "$ZIP_PATH" -d project-source
+
+      - name: 3. 设置 Node.js 环境
         uses: actions/setup-node@v4
         with:
           node-version: '18'
 
-      - name: 3. Set up JDK 17
+      - name: 4. 设置 JDK 17 环境
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 4. Setup Android SDK & CMake
-        uses: android-actions/setup-android@v4
-
-      - name: Install CMake 3.22.1
-        run: sdkmanager "cmake;3.22.1"
-
-      - name: 5. Verify and Unzip
+      - name: 5. 安装依赖并执行打包 (仅打包 V7 和 V8)
         run: |
           set -e
-          ZIP_PATH=$(find . -name "qmusic-android5-downgrade.zip" -type f | head -n 1)
-          if [ -z "$ZIP_PATH" ]; then
-            echo "❌ 错误：找不到压缩包！"
+          # 动态定位解压后的项目根目录
+          APP_DIR=$(find project-source -name "package.json" -maxdepth 5 -exec dirname {} \; | head -n 1)
+          if [ -z "$APP_DIR" ]; then
+            echo "❌ 错误：未找到 package.json，请检查压缩包结构！"
             exit 1
           fi
-          echo "✅ 找到压缩包: $ZIP_PATH"
-          mkdir -p app-source
-          unzip -o "$ZIP_PATH" -d app-source
-
-      - name: 6. Install Dependencies & Build APK
-        run: |
-          set -e
-          APP_DIR=$(find app-source -name "package.json" -maxdepth 4 -exec dirname {} \; | head -n 1)
-          if [ -z "$APP_DIR" ]; then echo "❌ 错误：找不到 package.json"; exit 1; fi
           cd "$APP_DIR"
-          echo "✅ 当前项目目录: $(pwd)"
+          echo "✅ 当前工作目录: $(pwd)"
           
-          echo "⏳ 1. 安装依赖..."
+          echo "⏳ 正在安装依赖..."
           npm ci --legacy-peer-deps
           
-          echo "📦 2. 强制预生成 JS Bundle (防红屏)..."
-          mkdir -p android/app/src/main/assets
-          ENTRY_FILE="index.js"
-          if [ -f "index.tsx" ]; then ENTRY_FILE="index.tsx"; fi
-          
-          npx react-native bundle \
-            --platform android \
-            --dev false \
-            --entry-file $ENTRY_FILE \
-            --bundle-output android/app/src/main/assets/index.android.bundle \
-            --assets-dest android/app/src/main/res
-            
-          echo "⚙️ 3. 调整 Gradle 配置 (防内存溢出)..."
-          if [ -f "android/gradle.properties" ]; then
-            # 移除可能导致问题的旧配置
-            sed -i '/org.gradle.configureondemand=true/d' android/gradle.properties
-            sed -i '/org.gradle.jvmargs/d' android/gradle.properties
-            # 为 Gradle 进程分配 4GB 内存
-            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> android/gradle.properties
-          fi
-          
-          echo "🚀 4. 开始打包 (v7a + v8a)..."
+          echo "🚀 开始打包 V7/V8 Release 包..."
           cd android
           chmod +x gradlew
-          # 核心：同时指定 v7a 和 v8a，并关闭 Daemon 防止状态异常
+          
+          # 仅打 armeabi-v7a 和 arm64-v8a，避免全量打包爆内存
+          # 使用 --no-daemon 防止 Gradle 守护进程在后台卡死
           ./gradlew assembleRelease \
             -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
             --no-daemon \
             --stacktrace
 
-      - name: 7. Upload APKs
-        if: always() # 即使构建失败也上传产物，便于排查
+      - name: 6. 收集生成的 APK 产物
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qmusic-android-v7-v8-apks
+          name: qmusic-android-apk
+          # 递归抓取所有生成的 release apk
           path: "**/build/outputs/apk/release/*.apk"
           if-no-files-found: warn
