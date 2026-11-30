@@ -27,10 +27,7 @@ jobs:
         run: |
           set -e
           ZIP_PATH=$(find . -name "qmusic-android5-downgrade.zip" -type f | head -n 1)
-          if [ -z "$ZIP_PATH" ]; then
-            echo "未找到源码压缩包"
-            exit 1
-          fi
+          if [ -z "$ZIP_PATH" ]; then exit 1; fi
           mkdir -p project-source
           unzip -q -o "$ZIP_PATH" -d project-source
 
@@ -57,7 +54,7 @@ jobs:
           cd "$APP_DIR"
           npm ci --legacy-peer-deps
 
-      - name: Generate JS Bundle
+      - name: Generate JS Bundle (防红屏)
         run: |
           set -e
           APP_DIR=$(find project-source -name "package.json" -maxdepth 5 -exec dirname {} \; | head -n 1)
@@ -72,17 +69,20 @@ jobs:
             --bundle-output android/app/src/main/assets/index.android.bundle \
             --assets-dest android/app/src/main/res
 
-      - name: Build APK
+      - name: Build Standalone APK
         run: |
           set -e
           APP_DIR=$(find project-source -name "package.json" -maxdepth 5 -exec dirname {} \; | head -n 1)
           cd "$APP_DIR/android"
           chmod +x gradlew
-          ./gradlew assembleRelease -PreactNativeArchitectures=${{ matrix.arch }} --stacktrace
+          # 核心修正：改为原作者指定的 assembleStandalone 任务！
+          ./gradlew assembleStandalone -PreactNativeArchitectures=${{ matrix.arch }} --stacktrace
 
       - name: Upload Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qmusic-apk-${{ matrix.arch }}
-          path: "**/build/outputs/apk/release/*.apk"
+          name: qmusic-standalone-${{ matrix.arch }}
+          # 抓取所有生成的 apk，确保不遗漏
+          path: "**/build/outputs/apk/**/*.apk"
+          if-no-files-found: warn
