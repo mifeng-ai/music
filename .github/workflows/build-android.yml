@@ -1,4 +1,4 @@
-name: Build Q-Music APK (Matrix)
+name: Build Q-Music APK
 
 on:
   push:
@@ -9,66 +9,54 @@ jobs:
   build:
     runs-on: ubuntu-latest
     
-    # 👑 这就是您说的官方优解：矩阵并发策略！
-    # 会同时启动 2 个云端机器人，分别负责打 v7 和 v8 的包
     strategy:
       matrix:
         arch: [ 'armeabi-v7a', 'arm64-v8a' ]
     
-    # 官方原版也会用这个防止 Node 内存溢出
     env:
       NODE_OPTIONS: "--max-old-space-size=4096"
 
     steps:
-      - name: 1. 检出仓库代码
+      - name: Checkout Source
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: 2. 解压上传的源码包
+      - name: Unzip Source
         run: |
           set -e
-          ZIP_PATH=$(find . -name "*android5-downgrade*.zip" -type f | head -n 1)
-          if [ -z "$ZIP_PATH" ]; then
-            echo "❌ 错误：未找到压缩包！"
-            exit 1
-          fi
           mkdir -p project-source
-          unzip -q -o "$ZIP_PATH" -d project-source
+          unzip -q -o "music/qmusic-android5-downgrade.zip" -d project-source
 
-      - name: 3. 设置 Node.js
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '18'
 
-      - name: 4. 设置 JDK 17
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 5. 安装依赖 (同官方)
+      - name: Install Dependencies
         run: |
           set -e
           APP_DIR=$(find project-source -name "package.json" -maxdepth 5 -exec dirname {} \; | head -n 1)
           cd "$APP_DIR"
           npm ci --legacy-peer-deps
 
-      - name: 6. 执行打包 (同官方，当前架构: ${{ matrix.arch }})
+      - name: Build APK
         run: |
           set -e
           APP_DIR=$(find project-source -name "package.json" -maxdepth 5 -exec dirname {} \; | head -n 1)
           cd "$APP_DIR/android"
           chmod +x gradlew
-          
-          # 把当前机器人负责的架构传进去，无脑执行 assembleRelease
           ./gradlew assembleRelease -PreactNativeArchitectures=${{ matrix.arch }} --stacktrace
 
-      - name: 7. 收集并上传 APK (同官方)
+      - name: Upload Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          # 两个机器人打出来的包名字分开，防止互相覆盖
           name: qmusic-apk-${{ matrix.arch }}
           path: "**/build/outputs/apk/release/*.apk"
-          if-no-files-found: warn
